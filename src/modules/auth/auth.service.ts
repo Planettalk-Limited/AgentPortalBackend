@@ -16,6 +16,7 @@ import { EmailService } from '../email/email.service';
 import { AgentEarnings } from '../agents/entities/agent-earnings.entity';
 import { ReferralUsage } from '../agents/entities/referral-usage.entity';
 import { ResubmitBusinessPartnerDto } from './dto/resubmit-business-partner.dto';
+import { shouldShowWelcome } from './welcome-shows';
 
 @Injectable()
 export class AuthService {
@@ -125,8 +126,8 @@ export class AuthService {
 
     // Check if this is a first login for a pending user
     const isFirstLoginPendingUser = user.isFirstLogin && user.status === 'pending';
-    // Capture the first login status BEFORE resetting it
-    const isFirstSignIn = user.isFirstLogin === true;
+    // Decided before lastLoginAt is updated (see welcome-shows.ts).
+    const isFirstSignIn = shouldShowWelcome(user);
     let approvalData = null;
 
     if (isFirstLoginPendingUser) {
@@ -154,6 +155,7 @@ export class AuthService {
     } catch (error) {
       console.error(`Failed to record lastLoginAt for user ${user.id}:`, error);
     }
+    if (isFirstSignIn) await this.recordWelcomeShown(user.id);
 
     const baseResponse = {
       success: true,
@@ -661,8 +663,8 @@ export class AuthService {
       throw new UnauthorizedException('Invalid 2FA verification code');
     }
 
-    // Capture the first sign-in status BEFORE resetting it
-    const isFirstSignIn = user.isFirstLogin === true;
+    // Decided before lastLoginAt is updated (see welcome-shows.ts).
+    const isFirstSignIn = shouldShowWelcome(user);
 
     // Generate JWT token after successful 2FA verification
     const payload: JwtPayload = { 
@@ -678,6 +680,7 @@ export class AuthService {
       lastLoginAt: new Date(),
       isFirstLogin: false,
     });
+    if (isFirstSignIn) await this.recordWelcomeShown(user.id);
 
     return {
       success: true,
@@ -759,8 +762,8 @@ export class AuthService {
         return { success: false, message: 'Invalid OTP code' };
       }
 
-      // Capture the first sign-in status BEFORE resetting it
-      const isFirstSignIn = user.isFirstLogin === true;
+      // Decided before lastLoginAt is updated (see welcome-shows.ts).
+      const isFirstSignIn = shouldShowWelcome(user);
 
       // Clear OTP from metadata
       await this.usersService.update(user.id, {
@@ -772,6 +775,7 @@ export class AuthService {
         lastLoginAt: new Date(),
         isFirstLogin: false,
       });
+      if (isFirstSignIn) await this.recordWelcomeShown(user.id);
 
       // Generate JWT token
       const payload: JwtPayload = { 
@@ -1010,6 +1014,19 @@ export class AuthService {
     } catch (error) {
       console.error('Error verifying email OTP:', error);
       return { success: false, message: 'Email verification failed' };
+    }
+  }
+
+  /** Counts one more welcome pop-up for this partner. Never blocks a login. */
+  private async recordWelcomeShown(userId: string): Promise<void> {
+    try {
+      const fresh = await this.usersService.findById(userId);
+      const shown = Number(fresh.metadata?.welcomeShownCount) || 0;
+      await this.usersService.update(userId, {
+        metadata: { ...(fresh.metadata ?? {}), welcomeShownCount: shown + 1 },
+      });
+    } catch (error) {
+      console.error(`Failed to record the welcome pop-up for user ${userId}:`, error);
     }
   }
 }
