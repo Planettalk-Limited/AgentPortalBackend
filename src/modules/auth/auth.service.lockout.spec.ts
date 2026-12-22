@@ -70,3 +70,29 @@ describe('AuthService sign-in lockout and code guessing', () => {
     await expect(service.validateUser('a@b.c', 'right-password')).rejects.toThrow(/Too many failed/);
   });
 });
+
+describe('AuthService.login2FA lockout', () => {
+  it('counts every 2FA code guess and locks after five', async () => {
+    const user: any = { id: 'u2', email: 'x@y.z', status: UserStatus.ACTIVE, metadata: { twoFactorEnabled: true, twoFactorSecret: 's' } };
+    const service = Object.create(AuthService.prototype) as AuthService;
+    (service as any).usersService = {
+      findByEmail: async () => user,
+      reserveSignInAttempt: async () => {
+        const now = new Date();
+        const already = lockedUntil(user.metadata, now);
+        if (already) return { lockedUntil: already };
+        user.metadata = afterFailure(user.metadata, now);
+        return { lockedUntil: null };
+      },
+      clearSignInFailures: async () => (user.metadata = cleared(user.metadata)),
+      update: async () => user,
+    };
+    (service as any).twoFactorService = { verify2FACode: (_s: string, code: string) => code === '111111' };
+    (service as any).jwtService = { sign: () => 'token' };
+    (service as any).recordWelcomeShown = async () => undefined;
+    for (let i = 0; i < 5; i++) {
+      await expect(service.login2FA({ email: 'x@y.z', code: '000000' } as any)).rejects.toThrow('Invalid 2FA verification code');
+    }
+    await expect(service.login2FA({ email: 'x@y.z', code: '111111' } as any)).rejects.toThrow(/Too many failed/);
+  });
+});

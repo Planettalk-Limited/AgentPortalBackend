@@ -774,6 +774,26 @@ export class UsersService {
   }
 
   async update(id: string, updateUserDto: UpdateUserDto): Promise<User> {
+    if (updateUserDto.metadata) {
+      // Callers write metadata from a copy they read earlier. Keep the sign-in lockout state that is
+      // in the database now, or a stale copy could wipe the failure count (e.g. by requesting codes
+      // in parallel with guesses). Only reserveSignInAttempt / clearSignInFailures change it.
+      return this.usersRepository.manager.transaction(async (m) => {
+        const repo = m.getRepository(User);
+        const current = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+        if (!current) throw new NotFoundException(`User with ID ${id} not found`);
+        const { security: _ignored, ...rest } = updateUserDto.metadata as Record<string, any>;
+        const metadata = current.metadata?.security ? { ...rest, security: current.metadata.security } : rest;
+        const patch: any = { ...updateUserDto, metadata };
+        if (patch.password) {
+          const saltRounds = parseInt(this.configService.get('BCRYPT_ROUNDS', '10'));
+          patch.passwordHash = await bcrypt.hash(patch.password, saltRounds);
+          delete patch.password;
+        }
+        Object.assign(current, patch);
+        return repo.save(current);
+      });
+    }
     const user = await this.findById(id);
 
     if (updateUserDto.password) {

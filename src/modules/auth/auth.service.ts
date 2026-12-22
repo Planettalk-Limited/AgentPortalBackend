@@ -632,6 +632,8 @@ export class AuthService {
         resetTokenExpiry: null,
       },
     });
+    // A reset proves control of the mailbox: it lifts any sign-in lock.
+    await this.usersService.clearSignInFailures(user.id);
 
     return {
       success: true,
@@ -642,15 +644,16 @@ export class AuthService {
   async login2FA(verify2FADto: Verify2FADto): Promise<any> {
     // First, validate user credentials again for security
     const user = await this.usersService.findByEmail(verify2FADto.email);
-    if (!user) {
-      throw new UnauthorizedException('User not found');
+    if (!user || !user.metadata?.twoFactorEnabled) {
+      throw new UnauthorizedException('Invalid 2FA verification code');
     }
 
-    if (!user.metadata?.twoFactorEnabled) {
-      throw new BadRequestException('2FA is not enabled for this user');
+    // This route signs in with email + a 6-digit code (several valid at once), so every guess counts
+    // towards the account lockout, reserved before the code is checked.
+    const { lockedUntil: until } = await this.usersService.reserveSignInAttempt(user.id);
+    if (until) {
+      throw new UnauthorizedException(LOCKED_MESSAGE);
     }
-
-    // Verify 2FA code
     const verified = this.twoFactorService.verify2FACode(
       user.metadata.twoFactorSecret,
       verify2FADto.code
@@ -659,6 +662,10 @@ export class AuthService {
     if (!verified) {
       throw new UnauthorizedException('Invalid 2FA verification code');
     }
+    if (user.status === UserStatus.SUSPENDED) {
+      throw new UnauthorizedException('Account suspended');
+    }
+    user.metadata = await this.usersService.clearSignInFailures(user.id);
 
     // Decided before lastLoginAt is updated (see welcome-shows.ts).
     const isFirstSignIn = shouldShowWelcome(user);
