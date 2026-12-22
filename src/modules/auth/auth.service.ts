@@ -211,6 +211,10 @@ export class AuthService {
         'Partner application has been rejected',
       );
     }
+    // A suspended account loses access at once, even with a token issued before the suspension.
+    if (user.status === UserStatus.SUSPENDED) {
+      throw new UnauthorizedException('Account suspended');
+    }
     return user;
   }
 
