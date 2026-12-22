@@ -495,17 +495,18 @@ export class AgentsService {
       throw new BadRequestException('This agent is not currently active');
     }
 
-    // Create usage record (simplified - no separate referral_codes table needed)
+    // Public, unauthenticated form: record the lead only. It must not create confirmed
+    // referrals or commission. On 22 Dec 2026 this route was scripted to book thousands of
+    // dollars of fake commission. Commission comes from real, verified top-ups.
     const usage = this.referralUsageRepository.create({
       referredUserName: useReferralCodeDto.fullName,
       referredUserPhone: useReferralCodeDto.phoneNumber,
       referralCodeId: null, // Not using separate referral codes
-      status: ReferralUsageStatus.CONFIRMED,
+      status: ReferralUsageStatus.PENDING,
       usedAt: new Date(),
-      confirmedAt: new Date(),
       metadata: {
         agentCode: agent.agentCode,
-        referralMethod: 'agent_code',
+        referralMethod: 'agent_code_public_form',
         createdBy: 'referral-system',
         serviceType: 'Airtime Top-up', // Default service type
         signupAmount: 25.00, // Default signup amount
@@ -514,15 +515,6 @@ export class AgentsService {
 
     const savedUsage = await this.referralUsageRepository.save(usage);
 
-    // Update agent referral stats
-    agent.totalReferrals += 1;
-    agent.activeReferrals += 1;
-    agent.lastActivityAt = new Date();
-    await this.agentsRepository.save(agent);
-
-    // Create automatic referral earnings
-    await this.createAgentCodeEarnings(agent, savedUsage, useReferralCodeDto);
-
     return {
       success: true,
       id: savedUsage.id,
@@ -530,7 +522,7 @@ export class AgentsService {
       customerName: useReferralCodeDto.fullName,
       phoneNumber: useReferralCodeDto.phoneNumber,
       usedAt: savedUsage.usedAt,
-      status: 'confirmed',
+      status: 'pending',
       message: `Success! Agent ${agent.user.firstName} ${agent.user.lastName} will earn commission from your airtime top-ups.`,
       agent: {
         agentCode: agent.agentCode,
