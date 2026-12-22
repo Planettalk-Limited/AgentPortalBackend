@@ -791,8 +791,8 @@ export class UsersService {
           delete patch.password;
         }
         Object.assign(current, patch);
-        return repo.save(current);
-      });
+        await repo.save(current);
+      }).then(() => this.findById(id)); // same shape as before: never the password hash
     }
     const user = await this.findById(id);
 

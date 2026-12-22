@@ -16,6 +16,7 @@ import { AdminResourcesController } from '../../resources/admin-resources.contro
 import { AdminTasksController } from '../../tasks/admin-tasks.controller';
 import { AdminTrainingController } from '../../training/admin-training.controller';
 import { AdminUsersController } from '../../users/admin-users.controller';
+import { UsersController } from '../../users/users.controller';
 
 const contextFor = (user: unknown) =>
   ({ switchToHttp: () => ({ getRequest: () => ({ user }) }) }) as unknown as ExecutionContext;
@@ -53,6 +54,7 @@ describe.each([
   AdminTasksController,
   AdminTrainingController,
   AdminUsersController,
+  UsersController,
 ])('%p', (controller) => {
   it('requires a JWT and then the admin role', () => {
     const guards: unknown[] = Reflect.getMetadata(GUARDS_METADATA, controller) ?? [];

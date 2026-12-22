@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
+import { AdminRoleGuard } from '../auth/guards/admin-role.guard';
 
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
@@ -19,7 +20,9 @@ import { UpdateUserDto } from './dto/update-user.dto';
 
 @ApiTags('Users')
 @ApiBearerAuth()
-@UseGuards(AuthGuard('jwt'))
+// Legacy CRUD over every user (the portal uses /admin/users). It only checked for *a* login, so any partner
+// could list users with their metadata, create admins or overwrite anyone's role or password hash (22 Dec 2026).
+@UseGuards(AuthGuard('jwt'), AdminRoleGuard)
 @UseInterceptors(ClassSerializerInterceptor)
 @Controller('users')
 export class UsersController {
