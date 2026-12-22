@@ -12,6 +12,7 @@ import { UpdateBusinessPartnerApplicationDto } from './dto/update-business-partn
 import { AgentsService } from '../agents/agents.service';
 import { EmailService } from '../email/email.service';
 import { PartnerRegistrationType } from '../auth/dto/register.dto';
+import { afterFailure, cleared, lockedUntil } from '../auth/login-lockout';
 
 @Injectable()
 export class UsersService {
@@ -740,6 +741,35 @@ export class UsersService {
   async findByEmail(email: string): Promise<User | null> {
     return this.usersRepository.findOne({
       where: { email },
+    });
+  }
+
+  /**
+   * Counts one sign-in attempt (password or login code) *before* the credential is checked, with the
+   * user's row locked, so parallel guesses each count and none slip past a lock. Returns the time the
+   * account is locked until if it was already locked (the attempt is then refused and not counted).
+   */
+  async reserveSignInAttempt(id: string, now: Date = new Date()): Promise<{ lockedUntil: Date | null }> {
+    return this.usersRepository.manager.transaction(async (m) => {
+      const repo = m.getRepository(User);
+      const user = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!user) return { lockedUntil: null };
+      const already = lockedUntil(user.metadata, now);
+      if (already) return { lockedUntil: already };
+      await repo.update(id, { metadata: afterFailure(user.metadata, now) });
+      return { lockedUntil: null };
+    });
+  }
+
+  /** After a correct password or code: drop the failure count and any lock. Returns the fresh metadata. */
+  async clearSignInFailures(id: string): Promise<Record<string, any>> {
+    return this.usersRepository.manager.transaction(async (m) => {
+      const repo = m.getRepository(User);
+      const user = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!user) return {};
+      const metadata = cleared(user.metadata);
+      await repo.update(id, { metadata });
+      return metadata;
     });
   }
 

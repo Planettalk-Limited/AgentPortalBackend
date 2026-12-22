@@ -5,11 +5,10 @@
  * State lives in users.metadata.security so no migration is needed:
  *   { failedLogins: number, lockedUntil: ISO string | null, lastFailedAt: ISO string }
  *
- * 5 wrong passwords in a row lock the account for 15 minutes, 10 for an hour, 15 or more for a day.
+ * 5 wrong passwords or login codes in a row lock the account for 15 minutes, 10 for an hour, 15 or more for a day.
  * A correct password (outside a lock) or a password reset clears the count.
  */
 export const LOCK_AFTER = 5;
-export const MAX_OTP_ATTEMPTS = 5;
 
 export interface LoginSecurity {
   failedLogins?: number;

@@ -1,5 +1,5 @@
 import { Injectable, UnauthorizedException, BadRequestException } from '@nestjs/common';
-import { afterFailure, cleared, hasFailures, lockedUntil, LOCKED_MESSAGE, MAX_OTP_ATTEMPTS } from './login-lockout';
+import { cleared, LOCKED_MESSAGE } from './login-lockout';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
@@ -33,27 +33,30 @@ export class AuthService {
     private referralUsageRepository: Repository<ReferralUsage>,
   ) {}
 
+  /**
+   * The one place a password is checked. The attempt is counted before bcrypt runs (row-locked, so
+   * parallel guesses all count); a locked account is refused without checking; a correct password
+   * clears the count. Returns the user's fresh metadata on success, null on a wrong password.
+   */
+  private async checkPassword(user: any, password: string): Promise<Record<string, any> | null> {
+    const { lockedUntil: until } = await this.usersService.reserveSignInAttempt(user.id);
+    if (until) throw new UnauthorizedException(LOCKED_MESSAGE);
+    if (!user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) {
+      console.warn(`Failed sign-in for user ${user.id}`);
+      return null;
+    }
+    return this.usersService.clearSignInFailures(user.id);
+  }
+
   async validateUser(email: string, password: string): Promise<any> {
     const user = await this.usersService.findByEmail(email);
     if (!user) return null;
-    const now = new Date();
-    if (lockedUntil(user.metadata, now)) {
-      throw new UnauthorizedException(LOCKED_MESSAGE);
-    }
-    if (!user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) {
-      const metadata = afterFailure(user.metadata, now);
-      await this.usersService.update(user.id, { metadata });
-      console.warn(`Failed sign-in for user ${user.id} (${metadata.security.failedLogins} in a row)`);
-      if (lockedUntil(metadata, now)) throw new UnauthorizedException(LOCKED_MESSAGE);
-      return null;
-    }
+    const metadata = await this.checkPassword(user, password);
+    if (!metadata) return null;
     if (user.status === UserStatus.SUSPENDED) {
       throw new UnauthorizedException('Account suspended');
     }
-    if (hasFailures(user.metadata)) {
-      user.metadata = cleared(user.metadata);
-      await this.usersService.update(user.id, { metadata: user.metadata });
-    }
+    user.metadata = metadata;
     const { passwordHash, ...result } = user;
     return result;
   }
@@ -710,7 +713,6 @@ export class AuthService {
           ...user.metadata,
           loginOTP: otp,
           loginOTPExpiry: otpExpiry.toISOString(),
-          loginOTPAttempts: 0,
         },
       });
 
@@ -739,9 +741,6 @@ export class AuthService {
       if (!user) {
         return { success: false, message: 'Invalid OTP code' };
       }
-      if (lockedUntil(user.metadata, new Date())) {
-        return { success: false, message: LOCKED_MESSAGE };
-      }
 
       const storedOTP = user.metadata?.loginOTP;
       const otpExpiry = user.metadata?.loginOTPExpiry;
@@ -756,22 +755,15 @@ export class AuthService {
       }
 
       // Verify OTP
-      if (storedOTP !== otp) {
-        // A 6-digit code can be guessed if wrong tries are unlimited: void it after MAX_OTP_ATTEMPTS.
-        const attempts = (user.metadata?.loginOTPAttempts || 0) + 1;
-        const spent = attempts >= MAX_OTP_ATTEMPTS;
-        await this.usersService.update(user.id, {
-          metadata: {
-            ...user.metadata,
-            loginOTPAttempts: attempts,
-            ...(spent ? { loginOTP: null, loginOTPExpiry: null } : {}),
-          },
-        });
-        return {
-          success: false,
-          message: spent ? 'Too many wrong codes. Please request a new one.' : 'Invalid OTP code',
-        };
+      // Wrong codes count towards the same lockout as wrong passwords; a new code doesn't reset it.
+      const { lockedUntil: until } = await this.usersService.reserveSignInAttempt(user.id);
+      if (until) {
+        return { success: false, message: LOCKED_MESSAGE };
       }
+      if (storedOTP !== otp) {
+        return { success: false, message: 'Invalid OTP code' };
+      }
+      user.metadata = await this.usersService.clearSignInFailures(user.id);
 
       // Decided before lastLoginAt is updated (see welcome-shows.ts).
       const isFirstSignIn = shouldShowWelcome(user);
@@ -782,7 +774,6 @@ export class AuthService {
           ...user.metadata,
           loginOTP: null,
           loginOTPExpiry: null,
-          loginOTPAttempts: 0,
         },
         lastLoginAt: new Date(),
         isFirstLogin: false,
@@ -823,9 +814,11 @@ export class AuthService {
     dto: ResubmitBusinessPartnerDto,
   ): Promise<Record<string, any>> {
     const user = await this.usersService.findByEmail(dto.email);
-    if (!user || !(await bcrypt.compare(dto.password, user.passwordHash))) {
+    const fresh = user ? await this.checkPassword(user, dto.password) : null;
+    if (!user || !fresh) {
       throw new UnauthorizedException('Invalid credentials');
     }
+    user.metadata = fresh;
 
     if (user.metadata?.partnerType !== 'business') {
       throw new BadRequestException(

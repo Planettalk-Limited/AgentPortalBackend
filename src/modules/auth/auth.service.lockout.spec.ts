@@ -2,6 +2,7 @@ import * as bcrypt from 'bcryptjs';
 import { UnauthorizedException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { UserStatus } from '../users/entities/user.entity';
+import { afterFailure, cleared, lockedUntil } from './login-lockout';
 
 describe('AuthService sign-in lockout and code guessing', () => {
   let user: any;
@@ -11,18 +12,26 @@ describe('AuthService sign-in lockout and code guessing', () => {
   beforeEach(() => {
     user = { id: 'u1', email: 'a@b.c', passwordHash: hash, status: UserStatus.ACTIVE, metadata: { keep: 1 } };
     service = Object.create(AuthService.prototype) as AuthService;
+    // Mirrors UsersService.reserveSignInAttempt / clearSignInFailures (row-locked in the real service).
     (service as any).usersService = {
       findByEmail: async () => user,
       update: async (_id: string, patch: any) => Object.assign(user, patch),
+      reserveSignInAttempt: async () => {
+        const now = new Date();
+        const already = lockedUntil(user.metadata, now);
+        if (already) return { lockedUntil: already };
+        user.metadata = afterFailure(user.metadata, now);
+        return { lockedUntil: null };
+      },
+      clearSignInFailures: async () => (user.metadata = cleared(user.metadata)),
     };
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
 
-  it('counts wrong passwords and locks on the fifth', async () => {
-    for (let i = 0; i < 4; i++) await expect(service.validateUser('a@b.c', 'nope')).resolves.toBeNull();
-    expect(user.metadata.security.failedLogins).toBe(4);
-    await expect(service.validateUser('a@b.c', 'nope')).rejects.toBeInstanceOf(UnauthorizedException);
-    // Locked: even the right password is refused.
+  it('counts every attempt before checking, and locks after five wrong passwords', async () => {
+    for (let i = 0; i < 5; i++) await expect(service.validateUser('a@b.c', 'nope')).resolves.toBeNull();
+    expect(user.metadata.security.failedLogins).toBe(5);
+    // Locked: even the right password is refused, without being checked.
     await expect(service.validateUser('a@b.c', 'right-password')).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
@@ -39,15 +48,25 @@ describe('AuthService sign-in lockout and code guessing', () => {
     await expect(service.validateUser('a@b.c', 'right-password')).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
-  it('voids a one-time code after five wrong guesses', async () => {
-    user.metadata = { loginOTP: '123456', loginOTPExpiry: new Date(Date.now() + 600_000).toISOString(), loginOTPAttempts: 0 };
-    for (let i = 0; i < 4; i++) {
-      expect((await service.verifyOTP('a@b.c', '000000')).message).toBe('Invalid OTP code');
+  it('wrong login codes share the lockout, and a new code does not reset it', async () => {
+    const fresh = () => ({ ...user.metadata, loginOTP: '123456', loginOTPExpiry: new Date(Date.now() + 600_000).toISOString() });
+    user.metadata = fresh();
+    for (let i = 0; i < 3; i++) expect((await service.verifyOTP('a@b.c', '000000')).success).toBe(false);
+    user.metadata = fresh(); // attacker asks for a new code
+    for (let i = 0; i < 2; i++) expect((await service.verifyOTP('a@b.c', '000000')).success).toBe(false);
+    expect(user.metadata.security.failedLogins).toBe(5);
+    const right = await service.verifyOTP('a@b.c', '123456');
+    expect(right.success).toBe(false);
+    expect(right.message).toMatch(/Too many failed/);
+  });
+
+  it('the application resubmit path uses the same lockout', async () => {
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        service.resubmitRejectedBusinessPartnerApplication({ email: 'a@b.c', password: 'nope' } as any),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
     }
-    const fifth = await service.verifyOTP('a@b.c', '000000');
-    expect(fifth.success).toBe(false);
-    expect(user.metadata.loginOTP).toBeNull();
-    // The right code no longer works either; a new one must be requested.
-    expect((await service.verifyOTP('a@b.c', '123456')).success).toBe(false);
+    expect(user.metadata.security.failedLogins).toBe(5);
+    await expect(service.validateUser('a@b.c', 'right-password')).rejects.toThrow(/Too many failed/);
   });
 });
