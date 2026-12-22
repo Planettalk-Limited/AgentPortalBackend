@@ -1,4 +1,5 @@
 import { Injectable, UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { afterFailure, cleared, hasFailures, lockedUntil, LOCKED_MESSAGE, MAX_OTP_ATTEMPTS } from './login-lockout';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
@@ -34,11 +35,27 @@ export class AuthService {
 
   async validateUser(email: string, password: string): Promise<any> {
     const user = await this.usersService.findByEmail(email);
-    if (user && await bcrypt.compare(password, user.passwordHash)) {
-      const { passwordHash, ...result } = user;
-      return result;
+    if (!user) return null;
+    const now = new Date();
+    if (lockedUntil(user.metadata, now)) {
+      throw new UnauthorizedException(LOCKED_MESSAGE);
     }
-    return null;
+    if (!user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) {
+      const metadata = afterFailure(user.metadata, now);
+      await this.usersService.update(user.id, { metadata });
+      console.warn(`Failed sign-in for user ${user.id} (${metadata.security.failedLogins} in a row)`);
+      if (lockedUntil(metadata, now)) throw new UnauthorizedException(LOCKED_MESSAGE);
+      return null;
+    }
+    if (user.status === UserStatus.SUSPENDED) {
+      throw new UnauthorizedException('Account suspended');
+    }
+    if (hasFailures(user.metadata)) {
+      user.metadata = cleared(user.metadata);
+      await this.usersService.update(user.id, { metadata: user.metadata });
+    }
+    const { passwordHash, ...result } = user;
+    return result;
   }
 
   async login(loginDto: LoginDto) {
@@ -537,10 +554,6 @@ export class AuthService {
     const resetTokenExpiry = new Date();
     resetTokenExpiry.setHours(resetTokenExpiry.getHours() + 1); // 1 hour expiry
 
-    console.log('🔑 Generated reset token for user:', user.email);
-    console.log('  - Token:', resetToken);
-    console.log('  - Token length:', resetToken.length);
-    console.log('  - Expiry:', resetTokenExpiry.toISOString());
 
     // Save reset token to user (you'll need to add these fields to User entity)
     await this.usersService.update(user.id, {
@@ -591,28 +604,8 @@ export class AuthService {
   }
 
   async resetPassword(token: string, newPassword: string): Promise<{ success: boolean; message: string }> {
-    // Find user by reset token
-    console.log('🔍 Reset password requested with token:', token);
-    console.log('🔍 Token length:', token.length);
-    console.log('🔍 Token trimmed:', token.trim());
-    
+    // Never log reset tokens: they are a full account takeover for an hour.
     const users = await this.usersService.findAll();
-    console.log('🔍 Total users found:', users.length);
-    
-    // Debug: Check all users with reset tokens
-    const usersWithTokens = users.filter(u => u.metadata?.resetToken);
-    console.log('🔍 Users with reset tokens:', usersWithTokens.length);
-    
-    usersWithTokens.forEach(u => {
-      console.log('🔍 User:', u.email);
-      console.log('  - Stored token:', u.metadata?.resetToken);
-      console.log('  - Token matches:', u.metadata?.resetToken === token);
-      console.log('  - Token matches (trimmed):', u.metadata?.resetToken === token.trim());
-      console.log('  - Token expiry:', u.metadata?.resetTokenExpiry);
-      console.log('  - Is expired:', new Date(u.metadata?.resetTokenExpiry) <= new Date());
-      console.log('  - Current time:', new Date());
-    });
-    
     const user = users.find(u => 
       u.metadata?.resetToken === token && 
       u.metadata?.resetTokenExpiry && 
@@ -620,11 +613,8 @@ export class AuthService {
     );
 
     if (!user) {
-      console.log('❌ No matching user found');
       throw new BadRequestException('Invalid or expired reset token');
     }
-    
-    console.log('✅ User found:', user.email);
 
     // Hash new password
     const saltRounds = parseInt(this.configService.get('BCRYPT_ROUNDS', '10'));
@@ -634,7 +624,7 @@ export class AuthService {
     await this.usersService.update(user.id, {
       passwordHash: hashedNewPassword,
       metadata: {
-        ...user.metadata,
+        ...cleared(user.metadata),
         resetToken: null,
         resetTokenExpiry: null,
       },
@@ -720,6 +710,7 @@ export class AuthService {
           ...user.metadata,
           loginOTP: otp,
           loginOTPExpiry: otpExpiry.toISOString(),
+          loginOTPAttempts: 0,
         },
       });
 
@@ -746,7 +737,10 @@ export class AuthService {
     try {
       const user = await this.usersService.findByEmail(email);
       if (!user) {
-        return { success: false, message: 'User not found' };
+        return { success: false, message: 'Invalid OTP code' };
+      }
+      if (lockedUntil(user.metadata, new Date())) {
+        return { success: false, message: LOCKED_MESSAGE };
       }
 
       const storedOTP = user.metadata?.loginOTP;
@@ -763,7 +757,20 @@ export class AuthService {
 
       // Verify OTP
       if (storedOTP !== otp) {
-        return { success: false, message: 'Invalid OTP code' };
+        // A 6-digit code can be guessed if wrong tries are unlimited: void it after MAX_OTP_ATTEMPTS.
+        const attempts = (user.metadata?.loginOTPAttempts || 0) + 1;
+        const spent = attempts >= MAX_OTP_ATTEMPTS;
+        await this.usersService.update(user.id, {
+          metadata: {
+            ...user.metadata,
+            loginOTPAttempts: attempts,
+            ...(spent ? { loginOTP: null, loginOTPExpiry: null } : {}),
+          },
+        });
+        return {
+          success: false,
+          message: spent ? 'Too many wrong codes. Please request a new one.' : 'Invalid OTP code',
+        };
       }
 
       // Decided before lastLoginAt is updated (see welcome-shows.ts).
@@ -775,6 +782,7 @@ export class AuthService {
           ...user.metadata,
           loginOTP: null,
           loginOTPExpiry: null,
+          loginOTPAttempts: 0,
         },
         lastLoginAt: new Date(),
         isFirstLogin: false,
