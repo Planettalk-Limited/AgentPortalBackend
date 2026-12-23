@@ -161,13 +161,13 @@ services:
       retries: 5
 
   # Adminer (database management - both dev and prod)
+  # Not on the internet (22 Dec 2026): no Traefik route, no `web` network; SSH tunnel only.
   adminer:
     image: adminer:latest
     container_name: agent-portal-adminer
     restart: unless-stopped
     profiles: ["dev", "prod"]
     networks:
-      - web
       - agent-network
     environment:
       ADMINER_DEFAULT_SERVER: postgres
@@ -177,13 +177,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.agent-portal-adminer.rule=Host(`db.planettalk.com`)"
-      - "traefik.http.routers.agent-portal-adminer.entrypoints=websecure"
-      - "traefik.http.routers.agent-portal-adminer.tls.certresolver=letsencrypt"
-      - "traefik.http.services.agent-portal-adminer.loadbalancer.server.port=8080"
-      - "traefik.http.routers.agent-portal-adminer.middlewares=global-sec-headers@file"
 
   # pgAdmin (development only - fallback)
   pgadmin:
