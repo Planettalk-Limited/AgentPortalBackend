@@ -3,6 +3,7 @@ import { ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module';
+import { StripSecretsInterceptor } from './common/interceptors/strip-secrets.interceptor';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -19,6 +20,9 @@ async function bootstrap() {
       transform: true,
     }),
   );
+
+  // Never send password hashes, reset tokens, OTPs or 2FA secrets, whatever an endpoint loads.
+  app.useGlobalInterceptors(new StripSecretsInterceptor());
 
   // API prefix
   const apiPrefix = configService.get<string>('API_PREFIX');

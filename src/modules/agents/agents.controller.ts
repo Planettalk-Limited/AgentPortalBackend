@@ -17,6 +17,7 @@ import { CreateReferralCodeDto } from './dto/create-referral-code.dto';
 import { UseReferralCodeDto } from './dto/use-referral-code.dto';
 import { CreatePayoutRequestDto } from './dto/create-payout-request.dto';
 import { CreateEarningAdjustmentDto } from './dto/create-earning-adjustment.dto';
+import { AgentOwnerGuard } from './guards/agent-owner.guard';
 
 @ApiTags('Agent Management')
 @ApiBearerAuth()
@@ -34,17 +35,19 @@ export class AgentsController {
     return this.agentsService.findByUserId(req.user.id);
   }
 
-  @Patch(':id/activate')
+  @Patch(':agentId/activate')
+  @UseGuards(AgentOwnerGuard)
   @ApiOperation({ summary: 'Activate agent after first login' })
   @ApiResponse({ status: 200, description: 'Agent activated successfully' })
   @ApiResponse({ status: 404, description: 'Agent not found' })
-  activateAgent(@Param('id') id: string) {
-    return this.agentsService.activateAgent(id);
+  activateAgent(@Param('agentId') agentId: string) {
+    return this.agentsService.activateAgent(agentId);
   }
 
 
   // Referral System
   @Post(':agentId/referral-codes')
+  @UseGuards(AgentOwnerGuard)
   @ApiOperation({ summary: 'Create referral code for agent' })
   @ApiResponse({ status: 201, description: 'Referral code created successfully' })
   @ApiResponse({ status: 404, description: 'Agent not found' })
@@ -56,6 +59,7 @@ export class AgentsController {
   }
 
   @Get(':agentId/referral-codes')
+  @UseGuards(AgentOwnerGuard)
   @ApiOperation({ summary: 'Get agent referral codes' })
   @ApiResponse({ status: 200, description: 'List of referral codes' })
   @ApiResponse({ status: 404, description: 'Agent not found' })
@@ -66,6 +70,7 @@ export class AgentsController {
 
   // Earnings Management
   @Get(':agentId/earnings')
+  @UseGuards(AgentOwnerGuard)
   @ApiOperation({ summary: 'Get agent earnings' })
   @ApiResponse({ status: 200, description: 'Agent earnings data' })
   @ApiResponse({ status: 404, description: 'Agent not found' })
@@ -74,6 +79,7 @@ export class AgentsController {
   }
 
   @Get(':agentId/earnings/summary')
+  @UseGuards(AgentOwnerGuard)
   @ApiOperation({ summary: 'Get agent earnings summary' })
   @ApiResponse({ status: 200, description: 'Earnings summary' })
   @ApiResponse({ status: 404, description: 'Agent not found' })
@@ -83,6 +89,7 @@ export class AgentsController {
 
   // Payout System
   @Post(':agentId/payouts')
+  @UseGuards(AgentOwnerGuard)
   @ApiOperation({ summary: 'Request payout for agent' })
   @ApiResponse({ status: 201, description: 'Payout request created successfully' })
   @ApiResponse({ status: 400, description: 'Invalid payout request or insufficient balance' })
@@ -95,6 +102,7 @@ export class AgentsController {
   }
 
   @Get(':agentId/payouts')
+  @UseGuards(AgentOwnerGuard)
   @ApiOperation({ summary: 'Get agent payout history' })
   @ApiResponse({ status: 200, description: 'List of payouts' })
   @ApiResponse({ status: 404, description: 'Agent not found' })
@@ -103,6 +111,7 @@ export class AgentsController {
   }
 
   @Get('payouts/:id')
+  @UseGuards(AgentOwnerGuard)
   @ApiOperation({ summary: 'Get payout details by ID' })
   @ApiResponse({ status: 200, description: 'Payout details' })
   @ApiResponse({ status: 404, description: 'Payout not found' })
